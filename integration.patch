@@ -1,0 +1,330 @@
+diff --git a/applications/services/bt/bt_service/bt.c b/applications/services/bt/bt_service/bt.c
+index 7554d87e..71143190 100644
+--- a/applications/services/bt/bt_service/bt.c
++++ b/applications/services/bt/bt_service/bt.c
+@@ -1,4 +1,5 @@
+ #include "bt_i.h"
++#include <extra_beacon.h>
+ #include "bt_keys_storage.h"
+ 
+ #include <core/check.h>
+@@ -151,6 +152,8 @@ static void bt_battery_level_changed_callback(const void* _event, void* context)
+ Bt* bt_alloc(void) {
+     Bt* bt = malloc(sizeof(Bt));
+     // Init default maximum packet size
++    bt->central = NULL;
++    bt->forget_after_central = false;
+     bt->max_packet_size = BLE_PROFILE_SERIAL_PACKET_SIZE_MAX;
+     bt->current_profile = NULL;
+     // Keys storage
+@@ -501,6 +504,43 @@ static void bt_handle_reload_keys_settings(Bt* bt) {
+     bt_load_settings(bt);
+ }
+ 
++/* Both transitions run on the BT service queue. Resetting the host and
++   joining its HCI worker makes profile switch a barrier for old-link events. */
++static bool bt_release_central(Bt* bt) {
++    if(ble_glue_is_radio_stack_ready()) {
++        bt_load_keys(bt);
++        bt_start_application(bt);
++    }
++    ble_central_detach();
++    bt->central = NULL;
++    gap_extra_beacon_reserve(false);
++    if(!bt->current_profile) {
++        bt->status = BtStatusUnavailable;
++        return false;
++    }
++    if(bt->forget_after_central) {
++        bt->forget_after_central = false;
++        bt_keys_storage_delete(bt->keys_storage);
++    }
++    furi_hal_bt_set_key_storage_change_callback(bt_on_key_storage_change_callback, bt);
++    bt_load_settings(bt);
++    return true;
++}
++
++static bool bt_acquire_central(Bt* bt, BleCentral* central) {
++    if(bt->central || furi_hal_bt_get_radio_stack() != FuriHalBtStackFull ||
++       !furi_hal_bt_check_profile_type(bt->current_profile, ble_profile_serial) ||
++       !gap_extra_beacon_reserve(true))
++        return false;
++    bt_close_connection(bt);
++    furi_hal_bt_reinit();
++    bt->current_profile = NULL;
++    bt->central = central;
++    if(ble_glue_is_radio_stack_ready() && ble_central_attach(central)) return true;
++    bt_release_central(bt);
++    return false;
++}
++
+ static void bt_init_keys_settings(Bt* bt) {
+     Storage* storage = furi_record_open(RECORD_STORAGE);
+     furi_pubsub_subscribe(storage_get_pubsub(storage), bt_storage_callback, bt);
+@@ -529,6 +569,7 @@ int32_t bt_srv(void* p) {
+         return 0;
+     }
+ 
++    ble_central_init();
+     if(furi_hal_bt_start_radio_stack()) {
+         bt_init_keys_settings(bt);
+         furi_hal_bt_set_key_storage_change_callback(bt_on_key_storage_change_callback, bt);
+@@ -550,7 +591,29 @@ int32_t bt_srv(void* p) {
+             message.type,
+             (void*)message.lock,
+             (void*)message.result);
+-        if(message.type == BtMessageTypeUpdateStatus) {
++        if(message.type == BtMessageTypeAcquireCentral) {
++            *message.result = bt_acquire_central(bt, message.data.central);
++        } else if(message.type == BtMessageTypeReleaseCentral) {
++            *message.result = bt->central == message.data.central && bt_release_central(bt);
++        } else if(
++            bt->central && message.type != BtMessageTypeUpdateStatus &&
++            message.type != BtMessageTypeGetSettings) {
++            /* Reload settings/keys on release. Reject competing profile changes
++               and keep ordinary profile services away from the central host. */
++            if(message.type == BtMessageTypeSetSettings) {
++                bt->bt_settings = *message.data.csettings;
++                bt_settings_save(&bt->bt_settings);
++            } else if(message.type == BtMessageTypeForgetBondedDevices) {
++                bt->forget_after_central = true;
++            } else if(message.type == BtMessageTypeKeysStorageUpdated) {
++                bt_keys_storage_update(
++                    bt->keys_storage,
++                    message.data.key_storage_data.start_address,
++                    message.data.key_storage_data.size);
++            }
++            if(message.result) *message.result = false;
++            if(message.profile_instance) *message.profile_instance = NULL;
++        } else if(message.type == BtMessageTypeUpdateStatus) {
+             // Update view ports
+             bt_statusbar_update(bt);
+             bt_pin_code_hide(bt);
+diff --git a/applications/services/bt/bt_service/bt_api.c b/applications/services/bt/bt_service/bt_api.c
+index 39b9a099..e23e528a 100644
+--- a/applications/services/bt/bt_service/bt_api.c
++++ b/applications/services/bt/bt_service/bt_api.c
+@@ -22,13 +22,25 @@ FuriHalBleProfileBase* bt_profile_start(
+     // Wait for unlock
+     api_lock_wait_unlock_and_free(message.lock);
+ 
+-    bt->current_profile = profile_instance;
+     return profile_instance;
+ }
+ 
+ bool bt_profile_restore_default(Bt* bt) {
+-    bt->current_profile = bt_profile_start(bt, ble_profile_serial, NULL);
+-    return bt->current_profile != NULL;
++    return bt_profile_start(bt, ble_profile_serial, NULL) != NULL;
++}
++
++bool bt_central_set_lease(Bt* bt, BleCentral* central, bool acquire) {
++    bool result = false;
++    BtMessage message = {
++        .lock = api_lock_alloc_locked(),
++        .type = acquire ? BtMessageTypeAcquireCentral : BtMessageTypeReleaseCentral,
++        .data.central = central,
++        .result = &result,
++    };
++    furi_check(
++        furi_message_queue_put(bt->message_queue, &message, FuriWaitForever) == FuriStatusOk);
++    api_lock_wait_unlock_and_free(message.lock);
++    return result;
+ }
+ 
+ void bt_disconnect(Bt* bt) {
+diff --git a/applications/services/bt/bt_service/bt_i.h b/applications/services/bt/bt_service/bt_i.h
+index 192da001..68f97311 100644
+--- a/applications/services/bt/bt_service/bt_i.h
++++ b/applications/services/bt/bt_service/bt_i.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "bt.h"
++#include <ble_central_i.h>
+ 
+ #include <furi.h>
+ #include <furi_hal.h>
+@@ -31,6 +32,8 @@ typedef enum {
+     BtMessageTypeKeysStorageUpdated,
+     BtMessageTypeSetProfile,
+     BtMessageTypeDisconnect,
++    BtMessageTypeAcquireCentral,
++    BtMessageTypeReleaseCentral,
+     BtMessageTypeForgetBondedDevices,
+     BtMessageTypeGetSettings,
+     BtMessageTypeSetSettings,
+@@ -52,6 +55,7 @@ typedef union {
+     } profile;
+     FuriHalBleProfileParams profile_params;
+     BtKeyStorageUpdateData key_storage_data;
++    BleCentral* central;
+     BtSettings* settings;
+     const BtSettings* csettings;
+ } BtMessageData;
+@@ -71,7 +75,9 @@ struct Bt {
+     BtSettings bt_settings;
+     BtKeysStorage* keys_storage;
+     BtStatus status;
++    BleCentral* central;
+     bool beacon_active;
++    bool forget_after_central;
+     FuriHalBleProfileBase* current_profile;
+     FuriMessageQueue* message_queue;
+     NotificationApp* notification;
+diff --git a/applications/services/loader/loader.c b/applications/services/loader/loader.c
+index 341994a2..477c2553 100644
+--- a/applications/services/loader/loader.c
++++ b/applications/services/loader/loader.c
+@@ -373,6 +373,7 @@ static const FlipperInternalApplication* loader_find_application_by_name(const c
+         const FlipperInternalApplication* list;
+         const uint32_t count;
+     } lists[] = {
++        {FLIPPER_APPS, FLIPPER_APPS_COUNT},
+         {FLIPPER_SETTINGS_APPS, FLIPPER_SETTINGS_APPS_COUNT},
+         {FLIPPER_SYSTEM_APPS, FLIPPER_SYSTEM_APPS_COUNT},
+         {FLIPPER_DEBUG_APPS, FLIPPER_DEBUG_APPS_COUNT},
+diff --git a/fbt_options.py b/fbt_options.py
+index a801c1c4..a37b2b24 100644
+--- a/fbt_options.py
++++ b/fbt_options.py
+@@ -81,6 +81,7 @@ FIRMWARE_APPS = {
+     ],
+ }
+ 
++FIRMWARE_APPS["ks03"] = [*FIRMWARE_APPS["default"], "ks03_remote"]
+ FIRMWARE_APP_SET = "default"
+ 
+ custom_options_fn = "fbt_options_local.py"
+diff --git a/targets/f7/ble_glue/extra_beacon.c b/targets/f7/ble_glue/extra_beacon.c
+index f9b9b13e..43ad6b20 100644
+--- a/targets/f7/ble_glue/extra_beacon.c
++++ b/targets/f7/ble_glue/extra_beacon.c
+@@ -1,5 +1,6 @@
+ #include "extra_beacon.h"
+ #include "gap.h"
++#include "ble_central_i.h"
+ 
+ #include <ble/ble.h>
+ #include <furi.h>
+@@ -18,6 +19,7 @@ typedef struct {
+     uint8_t extra_beacon_data[EXTRA_BEACON_MAX_DATA_SIZE];
+     uint8_t extra_beacon_data_len;
+     FuriMutex* state_mutex;
++    bool reserved;
+ } ExtraBeacon;
+ 
+ static ExtraBeacon extra_beacon = {0};
+@@ -63,6 +65,15 @@ bool gap_extra_beacon_set_config(const GapExtraBeaconConfig* config) {
+     return true;
+ }
+ 
++bool gap_extra_beacon_reserve(bool reserve) {
++    furi_mutex_acquire(extra_beacon.state_mutex, FuriWaitForever);
++    bool ok = !reserve || (!extra_beacon.reserved &&
++                           extra_beacon.extra_beacon_state == GapExtraBeaconStateStopped);
++    if(ok) extra_beacon.reserved = reserve;
++    furi_mutex_release(extra_beacon.state_mutex);
++    return ok;
++}
++
+ bool gap_extra_beacon_start(void) {
+     furi_check(extra_beacon.state_mutex);
+     furi_check(extra_beacon.last_config.min_adv_interval_ms >= GAP_MIN_ADV_INTERVAL_MS);
+@@ -73,6 +84,10 @@ bool gap_extra_beacon_start(void) {
+ 
+     FURI_LOG_I(TAG, "Starting");
+     furi_mutex_acquire(extra_beacon.state_mutex, FuriWaitForever);
++    if(extra_beacon.reserved || extra_beacon.extra_beacon_state != GapExtraBeaconStateStopped) {
++        furi_mutex_release(extra_beacon.state_mutex);
++        return false;
++    }
+     const GapExtraBeaconConfig* config = &extra_beacon.last_config;
+     tBleStatus status = aci_gap_additional_beacon_start(
+         GAP_MS_TO_SCAN_INTERVAL(config->min_adv_interval_ms),
+@@ -83,6 +98,7 @@ bool gap_extra_beacon_start(void) {
+         (uint8_t)config->adv_power_level);
+     if(status) {
+         FURI_LOG_E(TAG, "Failed to start: 0x%x", status);
++        furi_mutex_release(extra_beacon.state_mutex);
+         return false;
+     }
+     extra_beacon.extra_beacon_state = GapExtraBeaconStateStarted;
+@@ -104,6 +120,7 @@ bool gap_extra_beacon_stop(void) {
+     tBleStatus status = aci_gap_additional_beacon_stop();
+     if(status) {
+         FURI_LOG_E(TAG, "Failed to stop: 0x%x", status);
++        furi_mutex_release(extra_beacon.state_mutex);
+         return false;
+     }
+     extra_beacon.extra_beacon_state = GapExtraBeaconStateStopped;
+@@ -119,6 +136,10 @@ bool gap_extra_beacon_set_data(const uint8_t* data, uint8_t length) {
+     furi_check(length <= EXTRA_BEACON_MAX_DATA_SIZE);
+ 
+     furi_mutex_acquire(extra_beacon.state_mutex, FuriWaitForever);
++    if(extra_beacon.reserved && data != extra_beacon.extra_beacon_data) {
++        furi_mutex_release(extra_beacon.state_mutex);
++        return false;
++    }
+     if(data != extra_beacon.extra_beacon_data) {
+         memcpy(extra_beacon.extra_beacon_data, data, length);
+     }
+@@ -127,6 +148,7 @@ bool gap_extra_beacon_set_data(const uint8_t* data, uint8_t length) {
+     tBleStatus status = aci_gap_additional_beacon_set_data(length, data);
+     if(status) {
+         FURI_LOG_E(TAG, "Failed updating adv data: %d", status);
++        furi_mutex_release(extra_beacon.state_mutex);
+         return false;
+     }
+     furi_mutex_release(extra_beacon.state_mutex);
+diff --git a/targets/f7/ble_glue/furi_ble/event_dispatcher.c b/targets/f7/ble_glue/furi_ble/event_dispatcher.c
+index 19f60afb..75e318ba 100644
+--- a/targets/f7/ble_glue/furi_ble/event_dispatcher.c
++++ b/targets/f7/ble_glue/furi_ble/event_dispatcher.c
+@@ -1,4 +1,5 @@
+ #include "event_dispatcher.h"
++#include <ble_central_i.h>
+ #include <core/check.h>
+ #include <furi.h>
+ #include <ble/ble.h>
+@@ -16,6 +17,7 @@ static GapSvcEventHandlerList_t handlers;
+ static bool initialized = false;
+ 
+ BleEventFlowStatus ble_event_dispatcher_process_event(void* payload) {
++    if(ble_central_route(payload)) return BleEventFlowEnable;
+     furi_check(initialized);
+ 
+     GapSvcEventHandlerList_it_t it;
+@@ -33,8 +35,6 @@ BleEventFlowStatus ble_event_dispatcher_process_event(void* payload) {
+         }
+     }
+ 
+-    /* Handlers for client-mode events are also to be implemented here. But not today. */
+-
+     /* Now, decide on a flow control action based on results of all handlers */
+     switch(ack_status) {
+     case BleEventNotAck:
+diff --git a/targets/f7/furi_hal/furi_hal_bt.c b/targets/f7/furi_hal/furi_hal_bt.c
+index 4c619c2b..ac67c9c4 100644
+--- a/targets/f7/furi_hal/furi_hal_bt.c
++++ b/targets/f7/furi_hal/furi_hal_bt.c
+@@ -119,8 +119,8 @@ bool furi_hal_bt_start_radio_stack(void) {
+         // Starting radio stack
+         if(!ble_glue_start()) {
+             FURI_LOG_E(TAG, "Failed to start radio stack");
+-            ble_app_deinit();
+-            ble_glue_stop();
++            // ble_glue_start already deinitialized the HCI app. Keep SHCI for crypto.
++            furi_hal_bt.stack = FuriHalBtStackUnknown;
+             break;
+         }
+         res = true;
+@@ -128,7 +128,7 @@ bool furi_hal_bt_start_radio_stack(void) {
+ 
+     furi_hal_bt_unlock_core2();
+ 
+-    gap_extra_beacon_init();
++    if(res) gap_extra_beacon_init();
+     return res;
+ }
+ 

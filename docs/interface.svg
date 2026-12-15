@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 286" role="img" aria-labelledby="title desc">
+  <title id="title">KS03 Remote interface walkthrough</title>
+  <desc id="desc">Illustrated views of the Flipper display showing scan results, brightness selection and the custom color editor with a synthetic device name.</desc>
+  <rect width="1080" height="286" rx="18" fill="#14191e"/>
+  <g font-family="monospace" font-size="14" font-weight="bold" letter-spacing="2" fill="#f7fafc">
+    <text x="38" y="44"><tspan fill="#ff963f">01</tspan>   DISCOVER</text>
+    <text x="385" y="44"><tspan fill="#ff963f">02</tspan>   CONTROL</text>
+    <text x="732" y="44"><tspan fill="#ff963f">03</tspan>   FINE-TUNE</text>
+  </g>
+  <g transform="translate(38 72)" font-family="monospace" font-size="18" fill="#241709">
+    <rect width="310" height="171" rx="10" fill="#ff9c46"/>
+    <text x="12" y="27" font-weight="bold" font-family="sans-serif" font-size="21">Devices</text>
+    <text x="298" y="27" text-anchor="end" font-size="16">Scanning</text>
+    <path d="M9 36H301M9 138H301" stroke="#241709" stroke-width="2"/>
+    <rect x="8" y="42" width="288" height="30" rx="4" fill="#241709"/>
+    <text x="15" y="63" xml:space="preserve" fill="#ffac61">KS03~DEMO</text>
+    <text x="15" y="94" xml:space="preserve">Stop scan</text>
+
+    <text x="11" y="160" font-size="16">OK select   Back exit</text>
+  </g>
+  <g transform="translate(385 72)" font-family="monospace" font-size="18" fill="#241709">
+    <rect width="310" height="171" rx="10" fill="#ff9c46"/>
+    <text x="12" y="27" font-weight="bold" font-family="sans-serif" font-size="21">KS03 Remote</text>
+    <text x="298" y="27" text-anchor="end" font-size="16">Ready</text>
+    <path d="M9 36H301M9 138H301" stroke="#241709" stroke-width="2"/>
+    <rect x="8" y="73" width="288" height="30" rx="4" fill="#241709"/>
+    <text x="15" y="63" xml:space="preserve">Color   Blue</text>
+    <text x="15" y="94" xml:space="preserve" fill="#ffac61">Brightness   ‹ 75% ›</text>
+    <text x="15" y="125" xml:space="preserve">Power on</text>
+    <text x="11" y="160" font-size="16">Left / Right to adjust</text>
+  </g>
+  <g transform="translate(732 72)" font-family="monospace" font-size="18" fill="#241709">
+    <rect width="310" height="171" rx="10" fill="#ff9c46"/>
+    <text x="12" y="27" font-weight="bold" font-family="sans-serif" font-size="21">Custom RGB</text>
+    <text x="298" y="27" text-anchor="end" font-size="16">Ready</text>
+    <path d="M9 36H301M9 138H301" stroke="#241709" stroke-width="2"/>
+    <rect x="8" y="42" width="288" height="30" rx="4" fill="#241709"/>
+    <text x="15" y="63" xml:space="preserve" fill="#ffac61">Red          ‹ 128 ›</text>
+    <text x="15" y="94" xml:space="preserve">Green        ‹ 0 ›</text>
+    <text x="15" y="125" xml:space="preserve">Blue         ‹ 255 ›</text>
+    <text x="11" y="160" font-size="16">Hold L/R for steps of 16</text>
+  </g>
+</svg>

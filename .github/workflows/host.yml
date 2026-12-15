@@ -1,0 +1,19 @@
+name: Host tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare pinned firmware and STM32WB headers
+        run: |
+          git clone --depth 1 --branch 1.5.1 https://github.com/flipperdevices/flipperzero-firmware.git upstream
+          python3 prepare.py upstream
+          git -C upstream submodule update --init --depth 1 lib/stm32wb_copro
+      - name: Run host suites and GCC static analysis
+        run: python3 upstream/scripts/ks03/run_tests.py

@@ -1,0 +1,9 @@
+App(
+    appid="ks03_remote",
+    name="KS03 Remote",
+    apptype=FlipperAppType.APP,
+    entry_point="ks03_remote_app",
+    requires=["gui", "storage", "bt"],
+    stack_size=4 * 1024,
+    order=77,
+)
